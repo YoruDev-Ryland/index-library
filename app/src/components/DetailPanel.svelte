@@ -5,7 +5,7 @@
   import { app } from "../lib/state.svelte";
   import { bytes, makerOf } from "../lib/format";
   import { collapse, placeOf } from "../lib/files";
-  import type { ActionInfo, FileDetail, GameDetail, PlayInfo, PlayStatus } from "../lib/types";
+  import type { ActionInfo, FileDetail, GameDetail, PlayCheck, PlayInfo, PlayStatus } from "../lib/types";
   import { PLAY, emptyPlay } from "../lib/play";
   import StatusChips from "./StatusChips.svelte";
   import RenameModal from "./RenameModal.svelte";
@@ -17,6 +17,10 @@
 
   let { id }: { id: number } = $props();
   let d = $state<GameDetail | null>(null);
+  /** whether Play can start it here, and with what */
+  let check = $state<PlayCheck | null>(null);
+  const isPlaying = $derived(app.playing.some((p) => p.game_id === id));
+  function setUpEmulator() { app.settingsAt = "emulators"; app.view = "settings"; }
   let extraArt = $state<Record<string, string>>({});
   let renaming = $state(false);
   let running = $state<{ action: ActionInfo; ids: number[] } | null>(null);
@@ -51,6 +55,7 @@
       // wide hero art and the logo come from SteamGridDB the first time a game is opened
       if (!x.art._extra) api.fetchGameArt(id).then((a) => (extraArt = a)).catch(() => {});
     }).catch(() => (d = null));
+    api.playCheck(id).then((c) => (check = c)).catch(() => (check = null));
   });
 
   const roots = $derived(app.settings?.library_roots ?? []);
@@ -203,9 +208,20 @@
         </div>
       </div>
 
-      <!-- the main things to do with this game -->
+      <!-- Play: the main thing to do with a game -->
+      {#if check?.state === "ready"}
+        <button class="launch" onclick={() => app.play(id)} disabled={isPlaying} title={check.file}>
+          <Icon name="play" size={15} /><b>{isPlaying ? "Playing…" : "Play"}</b><span>in {check.emulator}</span>
+        </button>
+      {:else if check?.state === "setup" && d.files.length}
+        <button class="launch quiet" onclick={setUpEmulator}><Icon name="play" size={15} /><b>Set up an emulator</b><span>to play from here</span></button>
+      {:else if check?.state === "none" && d.files.length}
+        <div class="launch-none"><button class="launch" disabled title={check.reason}><Icon name="play" size={15} /><b>Play</b></button><span class="faint small">{check.reason}</span></div>
+      {/if}
+
+      <!-- the other things to do with this game -->
       <div class="toolbar">
-        {#if gameFolder}<button class="tool main" onclick={() => reveal(gameFolder!)} title={gameFolder}><b>Open folder</b><span>in your file manager</span></button>{/if}
+        {#if gameFolder}<button class="tool" class:main={check?.state !== "ready"} onclick={() => reveal(gameFolder!)} title={gameFolder}><b>Open folder</b><span>in your file manager</span></button>{/if}
         {#if d.row.meta_state === "review"}<button class="tool" onclick={() => (app.view = "review")}><b>Pick a match</b><span>several were found</span></button>
         {:else}<button class="tool" onclick={lookup}><b>{meta ? "Refresh info" : "Get game info"}</b><span>names, details, art</span></button>{/if}
         {#if d.files.length}
@@ -424,6 +440,16 @@
   .titles p { margin-top: 4px; }
   .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
   .chips:empty { display: none; }
+  .launch { display: flex; align-items: center; gap: 9px; width: 100%; height: 40px; padding: 0 14px; border: 1px solid var(--accent); border-bottom-color: color-mix(in srgb, var(--accent) 70%, #000); border-radius: var(--radius-s); background: var(--accent); color: var(--accent-ink); cursor: pointer; text-align: left; }
+  .launch:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, #000); }
+  .launch b { font-size: 14.5px; font-weight: 600; }
+  .launch span { font-size: 12.5px; opacity: .8; }
+  .launch.quiet { background: var(--panel); color: var(--ink); border-color: var(--seam); border-bottom-color: var(--key-edge); }
+  .launch.quiet:hover { background: var(--panel-2); }
+  .launch.quiet span { color: var(--ink-faint); opacity: 1; }
+  .launch:disabled { cursor: default; opacity: .55; }
+  .launch-none { display: flex; align-items: center; gap: 12px; }
+  .launch-none .launch { width: auto; flex: none; }
   .toolbar { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
   .tool { display: flex; flex-direction: column; align-items: flex-start; gap: 0; padding: 6px 10px; border: 1px solid var(--seam); border-bottom-color: var(--key-edge); border-radius: var(--radius-s); background: var(--panel); cursor: pointer; text-align: left; min-width: 0; }
   .tool:hover { background: var(--panel-2); }

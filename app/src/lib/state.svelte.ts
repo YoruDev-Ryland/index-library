@@ -1,6 +1,6 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { api } from "./api";
-import type { CollectionSummary, GameFilter, GameSort, HashState, JobEvent, JobInfo, Settings, SystemSummary , UpdateStatus } from "./types";
+import type { CollectionSummary, Session, SessionEnd, GameFilter, GameSort, HashState, JobEvent, JobInfo, Settings, SystemSummary , UpdateStatus } from "./types";
 import { errText } from "./format";
 
 export type View = "library" | "dashboard" | "completion" | "duplicates" | "cleanup" | "archive" | "review" | "history" | "settings" | "collection";
@@ -25,6 +25,33 @@ class AppState {
     try { localStorage.setItem("lo.view", on ? "covers" : "list"); } catch { /* storage unavailable: just this session */ }
   }
   jobsOpen = $state(false);
+  /** games running in their emulator now */
+  playing = $state<Session[]>([]);
+  /** a Settings section to show when Settings opens next ("emulators") */
+  settingsAt = $state<string | null>(null);
+  /** Play a game in its console's emulator. False when it can't be played here (no emulator,
+   *  nothing playable), so a double-click can do its usual thing; true once it was tried. */
+  async play(id: number): Promise<boolean> {
+    try {
+      const c = await api.playCheck(id);
+      if (c.state !== "ready") return false;
+      await api.playGame(id);
+    } catch (e) { this.fail(e); }
+    // what's running, as the backend has it: an emulator that quit at once may already have
+    // ended (and sent play-ended) before playGame returned
+    await this.syncPlaying();
+    return true;
+  }
+  private async syncPlaying() { try { this.playing = await api.playing(); } catch { /* keep what we have */ } }
+  private onPlayEnded(e: SessionEnd) {
+    this.playing = this.playing.filter((p) => p.game_id !== e.game_id);
+    this.syncPlaying();
+    const h = Math.round(e.seconds / 360) / 10;
+    if (e.error) this.toast(`Couldn't add ${h > 0 ? `${h} h` : "the session"} to ${e.title}: ${e.error}. Add it under Your play.`, "error");
+    else if (e.added_hours) this.toast(`Added ${e.added_hours} h to ${e.title}`);
+    else if (e.code !== null && e.code !== 0) this.toast(`${e.title} closed with error ${e.code}; that session isn't counted`, "error");
+    this.refresh();
+  }
   /** new versions of Index: what the last check found, and when */
   update = $state<{ status: UpdateStatus | null; checkedAt: number | null; checking: boolean; downloading: boolean; error: string | null }>({ status: null, checkedAt: null, checking: false, downloading: false, error: null });
   /** Look for a new version; download it when this copy can install it. Quiet: errors only show in Settings. */
@@ -79,6 +106,7 @@ class AppState {
   }
 
   private unlisten: Promise<UnlistenFn> | null = null;
+  private unlistenPlay: Promise<UnlistenFn> | null = null;
 
   /** Light or dark as chosen in Settings; "system" follows the OS. */
   applyTheme(theme: string | undefined) {
@@ -97,6 +125,8 @@ class AppState {
     // a second listener would apply every event twice and duplicate jobs in the list.
     if (!this.unlisten) this.unlisten = listen<JobEvent>("job", (ev) => this.onJob(ev.payload));
     await this.unlisten;
+    if (!this.unlistenPlay) this.unlistenPlay = listen<SessionEnd>("play-ended", (ev) => this.onPlayEnded(ev.payload));
+    this.playing = await api.playing().catch(() => []);
     await this.refresh();
     // new versions: shortly after starting, then every 6 hours (unless turned off in Settings)
     const auto = () => { if (this.settings?.auto_update !== false) this.checkUpdate(); };
@@ -163,4 +193,4 @@ class AppState {
 export const app = new AppState();
 
 // In development, drop the listener when this module is hot-replaced.
-if (import.meta.hot) import.meta.hot.dispose(() => { app["unlisten"]?.then((f) => f()); });
+if (import.meta.hot) import.meta.hot.dispose(() => { app["unlisten"]?.then((f) => f()); app["unlistenPlay"]?.then((f) => f()); });

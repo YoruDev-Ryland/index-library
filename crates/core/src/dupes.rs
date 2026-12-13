@@ -173,12 +173,14 @@ fn variant(f: &F) -> bool {
 /// How ready a file is to play as it sits, lower is better: formats the emulator opens directly
 /// (compressed ones first: they run and take the least space), then ones that need installing,
 /// then archives that must be unpacked, and multi-part archives last.
-fn readiness(f: &F) -> u8 {
-    if archive_set_key(&f.path) != f.path { return 9; } // "x.part2.rar"
-    let sys = f.system.as_str();
+fn readiness(f: &F) -> u8 { readiness_of(&f.system, &f.ext, &f.path) }
+
+/// How ready a file in this format is to play, lower first (see `readiness`).
+pub fn readiness_of(sys: &str, ext: &str, path: &str) -> u8 {
+    if archive_set_key(path) != path { return 9; } // "x.part2.rar"
     // systems whose emulators can't open a zip/7z directly
     let disc = matches!(sys, "ps1" | "psp" | "psvita" | "switch" | "n3ds" | "gamecube" | "pc");
-    match (sys, f.ext.as_str()) {
+    match (sys, ext) {
         (_, "rar") => 8,
         (_, "zip" | "7z") if disc => 8,
         ("ps1", "chd") => 0, ("ps1", "pbp") => 1, ("ps1", _) => 2,

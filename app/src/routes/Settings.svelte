@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
   import { convertFileSrc } from "@tauri-apps/api/core";
   import { api } from "../lib/api";
@@ -8,7 +8,7 @@
   import ShelfImport from "../components/ShelfImport.svelte";
   let importing = $state(false);
   const CURRENCIES = ["USD", "EUR", "GBP", "CAD", "AUD", "JPY", "NZD", "SEK", "NOK", "DKK", "CHF", "PLN", "BRL", "MXN"];
-  import type { ActionInfo, Requirement, Settings, SourceStatus } from "../lib/types";
+  import type { ActionInfo, Emulator, Requirement, Settings, SourceStatus } from "../lib/types";
   let s = $state<Settings | null>(null);
   /** what the page started from: only what's changed from it is saved */
   let base: Settings | null = null;
@@ -31,7 +31,11 @@
     base = structuredClone($state.snapshot(s));
     path = await api.settingsPath();
     actions = await api.actions();
-    checkTools();
+    // opened to show one section (Play's "Set up an emulator"): scroll once what's above it has
+    // its full height ("Ready to run" grows when it loads)
+    const at = app.settingsAt;
+    app.settingsAt = null;
+    if (at) { await checkTools(); await tick(); go(at); } else checkTools();
   }
   async function checkTools() {
     const out: Record<string, Requirement[]> = {};
@@ -73,6 +77,32 @@
   }
   async function addRoot() { const p = await pick(true); if (p && s) { s.library_roots = [...s.library_roots, p]; mark(); } }
   async function setTool(k: string, dir: boolean) { const p = await pick(dir); if (p && s) { s.tools = { ...s.tools, [k]: p }; mark(); } }
+  // ---- emulators (this PC's; never synced) ----
+  const EDEN_ARGS = "-f -g {file}";
+  const EDEN_EXTS = ["nsp", "xci", "nsz", "xcz"];
+  let newConsole = $state("");
+  const emuIds = $derived(s ? Object.keys(s.emulators ?? {}).sort((a, b) => app.systemName(a).localeCompare(app.systemName(b))) : []);
+  const unset = $derived(app.allSystems.filter(([id]) => !s?.emulators?.[id]).sort((a, b) => a[1].localeCompare(b[1])));
+  function setEmu(id: string, e: Emulator | null) {
+    if (!s) return;
+    const n = { ...(s.emulators ?? {}) };
+    if (e) n[id] = e; else delete n[id];
+    s.emulators = n;
+    mark();
+  }
+  const editEmu = (id: string, part: Partial<Emulator>) => setEmu(id, { ...s!.emulators[id], ...part });
+  const extsOf = (v: string) => v.split(/[\s,]+/).map((x) => x.trim().replace(/^\./, "").toLowerCase()).filter(Boolean);
+  async function browseEmu(id: string) { const p = await pick(false); if (p) editEmu(id, { program: p }); }
+  function addConsole() { if (!newConsole) return; setEmu(newConsole, { program: "", args: "{file}", exts: [] }); newConsole = ""; }
+  async function useEden() {
+    try {
+      const found = await api.findEden();
+      if (found) { setEmu("switch", found); return; }
+      app.toast("Eden wasn't found here. Choose its program.");
+      const p = await pick(false);
+      if (p) setEmu("switch", { program: p, args: EDEN_ARGS, exts: EDEN_EXTS });
+    } catch (e) { app.fail(e); }
+  }
   async function importDat() {
     if (!datSystem) return;
     const p = await open({ filters: [{ name: "DAT", extensions: ["dat", "xml"] }] });
@@ -105,7 +135,7 @@
   // the section list on the left follows where you are on the page
   const SECTIONS = [
     { id: "appearance", label: "Appearance" }, { id: "library", label: "Library" }, { id: "duplicates", label: "Duplicates" },
-    { id: "archive", label: "Scanning & archive" }, { id: "info", label: "Game info" }, { id: "tools", label: "Tools" },
+    { id: "archive", label: "Scanning & archive" }, { id: "info", label: "Game info" }, { id: "tools", label: "Tools" }, { id: "emulators", label: "Emulators" },
     { id: "verification", label: "Verification" }, { id: "images", label: "System images" }, { id: "shelf", label: "Shelf" }, { id: "sync", label: "Sync" }, { id: "updates", label: "Updates" },
   ];
   let current = $state("appearance");
@@ -272,6 +302,37 @@
         </div>
       </section>
 
+      <section id="s-emulators">
+        <header><h2>Emulators</h2><p>Play starts a game in its console's emulator, straight into the game. These are this PC's programs, so they aren't synced.</p></header>
+        {#each emuIds as id (id)}
+          {@const e = s.emulators[id]}
+          <div class="set">
+            <div class="lab"><b>{app.systemName(id)}</b><span><button class="btn small ghost" onclick={() => setEmu(id, null)}>Remove</button></span></div>
+            <div class="ctl stack">
+              <label class="fld"><span>Program</span>
+                <span class="row"><input type="text" value={e.program} placeholder="Choose the emulator's program" oninput={(ev) => editEmu(id, { program: (ev.currentTarget as HTMLInputElement).value })} /><button class="btn small" onclick={() => browseEmu(id)}>Browse…</button></span>
+              </label>
+              <label class="fld"><span>Arguments <i>{"{file}"} is where the game goes</i></span>
+                <input type="text" value={e.args} spellcheck="false" oninput={(ev) => editEmu(id, { args: (ev.currentTarget as HTMLInputElement).value })} />
+              </label>
+              <label class="fld"><span>Opens</span>
+                <input type="text" value={e.exts.join(", ")} placeholder="any type" spellcheck="false" onchange={(ev) => editEmu(id, { exts: extsOf((ev.currentTarget as HTMLInputElement).value) })} />
+              </label>
+            </div>
+          </div>
+        {/each}
+        <div class="set">
+          <div class="lab"><b>{emuIds.length ? "Another console" : "Add an emulator"}</b><span>Choose the console, then its program.</span></div>
+          <div class="ctl stack">
+            {#if !s.emulators?.switch}<div><button class="btn small primary" onclick={useEden}>Use Eden for Switch</button></div>{/if}
+            <div class="row">
+              <select aria-label="Console" bind:value={newConsole}><option value="">Choose a console…</option>{#each unset as [id, name]}<option value={id}>{name}</option>{/each}</select>
+              <button class="btn small" disabled={!newConsole} onclick={addConsole}>Add</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <section id="s-verification">
         <header><h2>Verification</h2><p>No-Intro and Redump list every known good dump of each game with its official name. With a list and fingerprints, files are verified, bad dumps are flagged, and verified files take their official name when you clean up names.</p></header>
         <div class="set">
@@ -374,6 +435,10 @@
   .stack { display: flex; flex-direction: column; gap: 8px; }
   .row { display: flex; gap: 8px; align-items: center; }
   .row input, .row select { flex: 1; min-width: 0; }
+  .fld { display: flex; flex-direction: column; gap: 4px; }
+  .fld > span:first-child { font-size: 12.5px; font-weight: 500; color: var(--ink-soft); }
+  .fld i { font-style: normal; font-weight: 400; color: var(--ink-faint); margin-left: 6px; }
+  .fld > input { width: 100%; }
   .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .short { display: flex; align-items: center; gap: 8px; }
   .short input { width: 96px; }

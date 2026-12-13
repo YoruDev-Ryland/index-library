@@ -73,6 +73,18 @@
     try { await api.updateInstall(); } catch (e) { app.fail(e); }
   }
   const openUrl = (u: string) => openLink(u);
+  // how long each running game has been going ("0:42"), ticking while anything plays
+  let now = $state(Date.now());
+  $effect(() => {
+    if (!app.playing.length) return;
+    now = Date.now();
+    const t = setInterval(() => (now = Date.now()), 15_000);
+    return () => clearInterval(t);
+  });
+  function elapsed(startedMs: number) {
+    const m = Math.max(0, Math.floor((now - startedMs) / 60_000));
+    return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`;
+  }
 </script>
 
 <!-- The panel slides up from behind the bar; the Activity tab rides its top edge, tucked into the
@@ -161,6 +173,12 @@
       <button class="btn small" onclick={togglePause}>{app.hash.paused ? "Resume" : "Pause"}</button>
     </div>
   {/if}
+  {#each app.playing as p (p.game_id)}
+    <div class="playing" role="status" title="Running in {p.emulator}; its time is added to the game's hours when it closes">
+      <span class="lamp ok live"></span>
+      <span>Playing <b>{p.title}</b> · {elapsed(p.started_ms)}</span>
+    </div>
+  {/each}
   {#if app.update.status?.available}
     {@const u = app.update.status}
     <div class="update" role="status">
@@ -178,6 +196,9 @@
 </footer>
 
 <style>
+  .playing { display: flex; align-items: center; gap: 10px; padding: 0 12px; border-left: 1px solid var(--seam); white-space: nowrap; max-width: 40%; overflow: hidden; font-variant-numeric: tabular-nums; }
+  .playing > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+  .playing b { font-weight: 600; }
   .update { display: flex; align-items: center; gap: 10px; padding: 0 12px; border-left: 1px solid var(--seam); white-space: nowrap; }
   .update .link { border: 0; background: none; padding: 0; color: var(--ink-soft); text-decoration: underline; cursor: pointer; font: inherit; }
   .update .link:hover { color: var(--ink); }

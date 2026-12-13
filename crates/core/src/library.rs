@@ -112,6 +112,27 @@ pub struct GameDetail {
     pub copies: Vec<crate::shelf::Copy>,
 }
 
+/// Whether a game can be played here, and with what.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum PlayCheck {
+    /// the file Play would start, and the emulator's name
+    Ready { file: String, emulator: String },
+    /// no emulator is set up for its console
+    Setup,
+    /// nothing it has can be played, and why
+    None { reason: String },
+}
+
+/// A game running in its emulator.
+#[derive(Debug, Clone, Serialize)]
+pub struct Session { pub game_id: i64, pub title: String, pub emulator: String, pub started_ms: i64 }
+
+/// A session that has ended: how long it ran, what it added to the hours (None: too short to
+/// count) and the emulator's exit code (None: it was stopped by a signal).
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionEnd { pub game_id: i64, pub title: String, pub seconds: u64, pub added_hours: Option<f64>, pub code: Option<i32>, pub error: Option<String> }
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SystemSummary { pub id: String, pub name: String, pub games: i64, pub files: i64, pub bytes: i64 }
 
@@ -153,6 +174,8 @@ pub struct Library {
     /// the app has started (`startup`): fetching game lists on its own is on from then
     started: std::sync::atomic::AtomicBool,
     sync: SyncRuntime,
+    /// games running in their emulator now (game id → session)
+    playing: Mutex<BTreeMap<i64, Session>>,
 }
 
 /// The sync server connection's moving parts: one sync at a time, a nudge after local
@@ -226,6 +249,7 @@ impl Library {
             fs: Arc::new(LocalFs), jobs: JobManager::new(sink), throttle, http: Arc::new(Http::new()), last_scan: Mutex::new(None),
             started: std::sync::atomic::AtomicBool::new(false),
             sync: SyncRuntime::default(),
+            playing: Mutex::new(BTreeMap::new()),
         }))
     }
 
@@ -536,6 +560,83 @@ impl Library {
     }
 
     // ---- your play status and collections ----
+    /// Whether this game can be played on this PC: the emulator set for its console, and the
+    /// file it would start.
+    pub fn play_check(&self, game_id: i64) -> anyhow::Result<PlayCheck> {
+        let db = self.db()?;
+        let system: String = db.conn().query_row("SELECT system_id FROM games WHERE id=?1", [game_id], |r| r.get(0))?;
+        let Some(emu) = self.settings().emulators.get(&system).filter(|e| !e.program.trim().is_empty()).cloned() else { return Ok(PlayCheck::Setup) };
+        let mut q = db.conn().prepare("SELECT path, name, ext, json_extract(probe_json,'$.id') FROM files WHERE game_id=?1 AND is_dir=0")?;
+        let files: Vec<crate::launch::Candidate> = q.query_map([game_id], |r| Ok(crate::launch::Candidate {
+            path: r.get(0)?, name: r.get(1)?, ext: r.get(2)?, probe_id: r.get::<_, Option<String>>(3).ok().flatten(),
+        }))?.collect::<Result<_, _>>()?;
+        Ok(match crate::launch::choose_file(&system, &emu, &files) {
+            Ok(file) => PlayCheck::Ready { file, emulator: crate::launch::emulator_name(&emu) },
+            Err(reason) => PlayCheck::None { reason },
+        })
+    }
+
+    /// Start the game in its console's emulator. Returns once it has started; `on_end` runs
+    /// when the emulator closes, after the session has been added to the game's play data.
+    pub fn play(self: &Arc<Self>, game_id: i64, on_end: impl FnOnce(SessionEnd) + Send + 'static) -> anyhow::Result<Session> {
+        let (title, system): (String, String) = self.db()?.conn().query_row("SELECT title, system_id FROM games WHERE id=?1", [game_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        if self.playing.lock().unwrap().contains_key(&game_id) { anyhow::bail!("{title} is already running"); }
+        let file = match self.play_check(game_id)? {
+            PlayCheck::Ready { file, .. } => file,
+            PlayCheck::Setup => anyhow::bail!("Set up an emulator for this console in Settings → Emulators"),
+            PlayCheck::None { reason } => anyhow::bail!("{reason}"),
+        };
+        let emu = self.settings().emulators.get(&system).cloned().unwrap_or_default();
+        let name = crate::launch::emulator_name(&emu);
+        let program = emu.program.trim();
+        if (program.contains('/') || program.contains('\\')) && !Path::new(program).exists() {
+            anyhow::bail!("{name} isn't at {program} — set it up again in Settings → Emulators");
+        }
+        if !Path::new(&file).exists() { anyhow::bail!("Can't reach {file} — is the share mounted?"); }
+        let args = crate::launch::build_args(&emu, &file).map_err(|e| anyhow::anyhow!(e))?;
+        // Held while starting, so two quick clicks can't start the game twice.
+        let mut playing = self.playing.lock().unwrap();
+        if playing.contains_key(&game_id) { anyhow::bail!("{title} is already running"); }
+        let mut cmd = std::process::Command::new(program);
+        // started from Index's AppImage: the emulator gets the desktop's environment, not Index's
+        let env: Vec<(String, String)> = std::env::vars().collect();
+        for (k, v) in crate::launch::appimage_env_fixes(&env) { match v { Some(v) => { cmd.env(k, v); } None => { cmd.env_remove(k); } } }
+        let mut child = cmd.args(&args)
+            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+            .spawn().map_err(|e| anyhow::anyhow!("Couldn't start {name}: {e}"))?;
+        let started = std::time::Instant::now();
+        let session = Session { game_id, title: title.clone(), emulator: name, started_ms: crate::shared::now_ms() };
+        playing.insert(game_id, session.clone());
+        drop(playing);
+        let lib = self.clone();
+        std::thread::spawn(move || {
+            let code = child.wait().ok().and_then(|s| s.code());
+            let seconds = started.elapsed().as_secs();
+            let (added_hours, error) = match lib.record_session(game_id, seconds) {
+                Ok(Some(_)) => (Some(crate::launch::session_hours(seconds)), None),
+                Ok(None) => (None, None),
+                Err(e) => (None, Some(format!("{e:#}"))),
+            };
+            lib.playing.lock().unwrap().remove(&game_id);
+            on_end(SessionEnd { game_id, title, seconds, added_hours, code, error });
+        });
+        Ok(session)
+    }
+
+    /// The games running in their emulator now.
+    pub fn playing(&self) -> Vec<Session> { self.playing.lock().unwrap().values().cloned().collect() }
+
+    /// Add a session of `secs` seconds to the game's play data as it is now; None (and nothing
+    /// written) when it's too short to count.
+    pub fn record_session(&self, game_id: i64, secs: u64) -> anyhow::Result<Option<crate::userdata::PlayInfo>> {
+        let old = crate::userdata::play_of(&self.db()?, game_id)?.unwrap_or_default();
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        match crate::launch::add_session(old, secs, &today) {
+            Some(p) => self.set_play(game_id, p).map(Some),
+            None => Ok(None),
+        }
+    }
+
     pub fn set_play(&self, game_id: i64, p: crate::userdata::PlayInfo) -> anyhow::Result<crate::userdata::PlayInfo> { crate::userdata::set_play(&self.db()?, &self.journal(), game_id, p).inspect(|_| self.sync_soon()) }
     pub fn play_summary(&self) -> anyhow::Result<crate::userdata::PlaySummary> { crate::userdata::play_summary(&self.db()?) }
     pub fn collections(&self) -> anyhow::Result<Vec<crate::userdata::CollectionSummary>> { crate::userdata::collections(&self.db()?) }

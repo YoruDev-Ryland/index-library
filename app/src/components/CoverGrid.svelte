@@ -16,7 +16,7 @@
 
 <div class="grid">
   {#each rows as r (r.id)}
-    <button class="card" class:sel={app.selection.has(r.id)} onclick={(e) => { if (e.ctrlKey || e.metaKey) { const s = new Set(app.selection); s.has(r.id) ? s.delete(r.id) : s.add(r.id); app.selection = s; app.focusId = r.id; } else app.selectOnly(r.id); }}>
+    <button class="card" class:sel={app.selection.has(r.id)} onclick={(e) => { if (e.ctrlKey || e.metaKey) { const s = new Set(app.selection); s.has(r.id) ? s.delete(r.id) : s.add(r.id); app.selection = s; app.focusId = r.id; } else app.selectOnly(r.id); }} ondblclick={() => app.play(r.id)}>
       <div class="art">
         {#if r.cover}<Cover path={r.cover} />
         {:else}

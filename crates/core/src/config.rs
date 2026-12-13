@@ -23,6 +23,16 @@ pub struct ApiKeys {
     pub rawg: String,
 }
 
+/// How to start one console's games on this PC: the program, its arguments (`{file}` is where
+/// the game goes) and the file types it opens (empty: any).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Emulator {
+    pub program: String,
+    pub args: String,
+    pub exts: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -52,6 +62,8 @@ pub struct Settings {
     pub currency: String,
     /// look for new versions of Index on GitHub (this PC's choice; never synced)
     pub auto_update: bool,
+    /// the emulator Play starts for each console (system id → emulator); this PC's, never synced
+    pub emulators: BTreeMap<String, Emulator>,
 }
 
 /// A library folder as sync knows it: its id on every device, where it is on this one, and
@@ -100,6 +112,7 @@ impl Default for Settings {
             sync: SyncSettings::default(),
             currency: "USD".into(),
             auto_update: true,
+            emulators: BTreeMap::new(),
         }
     }
 }
@@ -195,6 +208,19 @@ mod tests {
         s.favorite_systems = vec!["n3ds".into(), "switch".into()];
         s.save(&p).unwrap();
         assert_eq!(Settings::load(&p).unwrap().favorite_systems, vec!["n3ds", "switch"]);
+    }
+    #[test]
+    fn emulators_are_saved_but_never_shared() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.toml");
+        let mut s = Settings::default();
+        s.emulators.insert("switch".into(), Emulator { program: "/a/Eden.AppImage".into(), args: "-f -g {file}".into(), exts: vec!["nsp".into()] });
+        s.save(&p).unwrap();
+        assert_eq!(Settings::load(&p).unwrap().emulators, s.emulators);
+        assert!(s.shared_json().get("emulators").is_none());
+        let mut other = Settings::default();
+        other.apply_shared(&serde_json::json!({"emulators": {"switch": {"program": "x"}}}));
+        assert!(other.emulators.is_empty());
     }
     #[test]
     fn machine_id_is_stable() {

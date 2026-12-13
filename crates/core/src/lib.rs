@@ -30,3 +30,4 @@ pub mod completion;
 pub mod shelf;
 pub mod shelf_csv;
 pub mod update;
+pub mod launch;

@@ -36,6 +36,14 @@ async fn blocking<T: Send + 'static>(lib: &Arc<Library>, f: impl FnOnce(&Arc<Lib
 #[tauri::command] async fn games(lib: Lib<'_>, filter: GameFilter, sort: GameSort, offset: i64, limit: i64) -> R<Page<GameRow>> { blocking(&lib, move |l| l.games(&filter, sort, offset, limit)).await }
 #[tauri::command] async fn game_ids_for(lib: Lib<'_>, filter: GameFilter) -> R<Vec<i64>> { blocking(&lib, move |l| l.game_ids_for(&filter)).await }
 #[tauri::command] async fn set_play(lib: Lib<'_>, game_id: i64, play: lo_core::userdata::PlayInfo) -> R<lo_core::userdata::PlayInfo> { blocking(&lib, move |l| l.set_play(game_id, play)).await }
+#[tauri::command] async fn play_check(lib: Lib<'_>, game_id: i64) -> R<PlayCheck> { blocking(&lib, move |l| l.play_check(game_id)).await }
+/// Start a game in its emulator; "play-ended" (a SessionEnd) follows when the emulator closes.
+#[tauri::command] async fn play_game(app: tauri::AppHandle, lib: Lib<'_>, game_id: i64) -> R<Session> {
+    use tauri::Emitter;
+    blocking(&lib, move |l| l.play(game_id, move |end| { let _ = app.emit("play-ended", &end); })).await
+}
+#[tauri::command] fn playing(lib: Lib<'_>) -> Vec<Session> { lib.playing() }
+#[tauri::command] async fn find_eden() -> Option<lo_core::config::Emulator> { tauri::async_runtime::spawn_blocking(lo_core::launch::find_eden_here).await.ok().flatten() }
 #[tauri::command] async fn play_summary(lib: Lib<'_>) -> R<lo_core::userdata::PlaySummary> { blocking(&lib, |l| l.play_summary()).await }
 #[tauri::command] async fn collections(lib: Lib<'_>) -> R<Vec<lo_core::userdata::CollectionSummary>> { blocking(&lib, |l| l.collections()).await }
 #[tauri::command] async fn collection(lib: Lib<'_>, id: String) -> R<lo_core::userdata::CollectionDetail> { blocking(&lib, move |l| l.collection(&id)).await }
@@ -154,7 +162,7 @@ fn collection_file(path: &std::path::Path, read: bool) -> R<()> {
 pub fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         crate::updater::update_check, crate::updater::update_download, crate::updater::update_install, crate::updater::open_release_page,
-        startup, get_settings, settings_path, save_settings, completion, completion_summary, shelf_add, shelf_update, shelf_remove, shelf_locations, shelf_releases, shelf_csv_columns, shelf_csv_preview, shelf_csv_import, read_csv_file, sync_status, sync_connect, sync_restore, sync_now, sync_disconnect, systems, all_systems, games, game_ids_for, game_detail, reveal, fetch_game_art, set_play, play_summary, collections, collection, create_collection, update_collection, set_collection_items, add_to_collection, collection_preview, collection_import, collection_export, write_text_file, read_text_file, scan, last_scan,
+        startup, get_settings, settings_path, save_settings, completion, completion_summary, shelf_add, shelf_update, shelf_remove, shelf_locations, shelf_releases, shelf_csv_columns, shelf_csv_preview, shelf_csv_import, read_csv_file, sync_status, sync_connect, sync_restore, sync_now, sync_disconnect, systems, all_systems, games, game_ids_for, game_detail, reveal, fetch_game_art, set_play, play_check, play_game, playing, find_eden, play_summary, collections, collection, create_collection, update_collection, set_collection_items, add_to_collection, collection_preview, collection_import, collection_export, write_text_file, read_text_file, scan, last_scan,
         jobs_list, job_cancel, jobs_clear, plan_renames, apply_renames, undo, history, hash, set_hash_level, pause_hashing, hash_state,
         import_dat, verify, missing, dupes, junk, compare_contents, layout, fix_layout, archive_paths, archive_files, move_to_tools, move_file, archive_list, archive_purge, archive_purge_expired, archive_purge_all,
         archive_restore, archive_extend, actions, actions_for_games, requirements, run_action, match_metadata, choose_again, skip, unskip, skipped, review_list,

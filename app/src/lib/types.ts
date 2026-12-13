@@ -52,7 +52,12 @@ export interface Skipped { kind: SkipKind; key: string; label: string; system_id
 export interface ScanReport { dirs_listed: number; dirs_skipped: number; files_added: number; files_removed: number; files_changed: number; errors: [string, string][]; unknown_folders: string[] }
 export type FolderMapping = { kind: "system"; system: string } | { kind: "ignored" };
 export interface ApiKeys { steamgriddb: string; igdb_client_id: string; igdb_client_secret: string; screenscraper_user: string; screenscraper_password: string; screenscraper_devid: string; screenscraper_devpassword: string; rawg: string }
-export interface Settings { library_roots: string[]; folder_overrides: Record<string, FolderMapping>; ignored: string[]; archive_hold_days: number; temp_dir: string | null; python: string; tools: Record<string, string>; keys: ApiKeys; scan_concurrency: number; region_order: string[]; hash_level: string; favorite_systems: string[]; folder_layouts: Record<string, string>; one_game_one_rom: boolean; theme: "system" | "light" | "dark"; currency: string; auto_update: boolean }
+export interface Settings { library_roots: string[]; folder_overrides: Record<string, FolderMapping>; ignored: string[]; archive_hold_days: number; temp_dir: string | null; python: string; tools: Record<string, string>; keys: ApiKeys; scan_concurrency: number; region_order: string[]; hash_level: string; favorite_systems: string[]; folder_layouts: Record<string, string>; one_game_one_rom: boolean; theme: "system" | "light" | "dark"; currency: string; auto_update: boolean; emulators: Record<string, Emulator> }
+/** how to start one console's games on this PC; `{file}` in args is where the game goes, empty exts: any type */
+export interface Emulator { program: string; args: string; exts: string[] }
+export type PlayCheck = { state: "ready"; file: string; emulator: string } | { state: "setup" } | { state: "none"; reason: string };
+export interface Session { game_id: number; title: string; emulator: string; started_ms: number }
+export interface SessionEnd { game_id: number; title: string; seconds: number; added_hours: number | null; code: number | null; error: string | null }
 
 export interface CompletionOptions { regions: string[]; unlicensed: boolean; aftermarket: boolean; languages: string[]; source: "digital" | "physical" | "either" }
 export type CompletionState = "have" | "unverified" | "missing";

@@ -116,7 +116,7 @@
         <div class="row" class:sys={showSystem} class:sel={r && app.selection.has(r.id)} class:focus={r && app.focusId === r.id} style="top: {i * ROW}px" role="row" aria-rowindex={i + 1}>
           {#if r}
             <span class="cb"><input type="checkbox" checked={app.selection.has(r.id)} onchange={() => toggle(r, i)} aria-label="Select {r.title}" /></span>
-            <button class="cell title" onclick={(e) => click(e, i, r)} ondblclick={() => app.selectOnly(r.id)}>
+            <button class="cell title" onclick={(e) => click(e, i, r)} ondblclick={async () => { if (!(await app.play(r.id))) app.selectOnly(r.id); }} title="Double-click to play">
               <span class="t">{r.title}</span>
               {#each r.tags.slice(0, 3) as t}<span class="tag">{t}</span>{/each}
               {#if r.files > 1}<span class="faint">· {r.files} files</span>{/if}
