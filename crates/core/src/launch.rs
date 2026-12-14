@@ -55,6 +55,39 @@ pub fn build_args(emu: &Emulator, file: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// Leading `NAME=value` words of the arguments are settings for the emulator's environment, the
+/// way a desktop launcher's `env NAME=value program` gives them. Returns (settings, arguments).
+pub fn take_env(args: Vec<String>) -> (Vec<(String, String)>, Vec<String>) {
+    let is_name = |n: &str| n.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let mut env = Vec::new();
+    let mut rest = args.into_iter().peekable();
+    while let Some((k, v)) = rest.peek().and_then(|w| w.split_once('=')).filter(|(k, _)| is_name(k)).map(|(k, v)| (k.to_string(), v.to_string())) {
+        env.push((k, v));
+        rest.next();
+    }
+    (env, rest.collect())
+}
+
+/// The `NAME=value` settings an Eden desktop launcher (`Exec=env NAME=value …eden…`) starts it
+/// with, so Index starts it the same way.
+fn eden_launcher_env(home: &Path) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(home.join(".local/share/applications")) else { return vec![] };
+    let mut files: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "desktop")).collect();
+    files.sort();
+    for f in files {
+        let Ok(text) = std::fs::read_to_string(&f) else { continue };
+        let Some(exec) = text.lines().find_map(|l| l.strip_prefix("Exec=")) else { continue };
+        let Some(words) = split_words(exec) else { continue };
+        if words.first().map(String::as_str) != Some("env") { continue; }
+        let (env, rest) = take_env(words[1..].to_vec());
+        let is_eden = rest.first().is_some_and(|p| p.rsplit(['/', '\\']).next().unwrap_or_default().to_lowercase().starts_with("eden"));
+        if is_eden && !env.is_empty() { return env.into_iter().map(|(k, v)| format!("{k}={v}")).collect(); }
+    }
+    vec![]
+}
+
+
 /// Split arguments at spaces, keeping "double" or 'single' quoted parts together. Backslashes
 /// are ordinary characters, so Windows paths survive (shell escaping isn't needed: no shell runs
 /// them). None for an unclosed quote.
@@ -79,7 +112,7 @@ fn split_words(s: &str) -> Option<Vec<String>> {
 pub fn emulator_name(emu: &Emulator) -> String {
     let raw = if Path::new(&emu.program).file_name().is_some_and(|n| n == "flatpak") {
         let words = split_words(&emu.args).unwrap_or_default();
-        let app = words.iter().skip_while(|w| *w != "run").nth(1).cloned().unwrap_or_default();
+        let app = words.iter().skip_while(|w| *w != "run").skip(1).find(|w| !w.starts_with('-')).cloned().unwrap_or_default();
         app.rsplit('.').next().unwrap_or_default().to_string()
     } else {
         let file = emu.program.rsplit(['/', '\\']).next().unwrap_or_default();
@@ -95,7 +128,10 @@ pub fn emulator_name(emu: &Emulator) -> String {
 /// Eden on this PC, set up to start games straight away: an AppImage under ~/Applications,
 /// else `eden` on the PATH, else the Flatpak.
 pub fn find_eden(home: &Path, path_var: Option<&OsStr>) -> Option<Emulator> {
-    const ARGS: &str = "-f -g {file}";
+    let launcher = eden_launcher_env(home);
+    let quote = |w: &String| if w.contains(char::is_whitespace) { format!("\"{w}\"") } else { w.clone() };
+    let settings: String = launcher.iter().map(|w| format!("{} ", quote(w))).collect();
+    let eden_args = &format!("{settings}-f -g {{file}}");
     let exts = || ["nsp", "xci", "nsz", "xcz"].iter().map(|e| e.to_string()).collect::<Vec<_>>();
     let found = |program: String, args: String| Some(Emulator { program, args, exts: exts() });
     // an AppImage under ~/Applications (a few folders deep); the shortest name is usually the
@@ -112,18 +148,19 @@ pub fn find_eden(home: &Path, path_var: Option<&OsStr>) -> Option<Emulator> {
     }
     walk(&home.join("Applications"), 2, &mut images);
     images.sort_by_key(|p| (p.as_os_str().len(), p.clone()));
-    if let Some(p) = images.into_iter().next() { return found(p.to_string_lossy().into_owned(), ARGS.into()); }
+    if let Some(p) = images.into_iter().next() { return found(p.to_string_lossy().into_owned(), eden_args.clone()); }
     // on the PATH
     if let Some(pv) = path_var {
         let exe = if cfg!(windows) { "eden.exe" } else { "eden" };
         if let Some(p) = std::env::split_paths(pv).map(|d| d.join(exe)).find(|p| p.is_file()) {
-            return found(p.to_string_lossy().into_owned(), ARGS.into());
+            return found(p.to_string_lossy().into_owned(), eden_args.clone());
         }
     }
     // the Flatpak, for this user or the whole system
     let app = "dev.eden_emu.eden";
     if [home.join(".local/share/flatpak/app").join(app), Path::new("/var/lib/flatpak/app").join(app)].iter().any(|p| p.is_dir()) {
-        return found("flatpak".into(), format!("run {app} {ARGS}"));
+        let inside: String = launcher.iter().map(|w| format!("{} ", quote(&format!("--env={w}")))).collect();
+        return found("flatpak".into(), format!("run {inside}{app} -f -g {{file}}"));
     }
     None
 }
@@ -142,7 +179,9 @@ pub fn find_eden_here() -> Option<Emulator> {
 /// emulator sees the desktop's environment, not Index's bundled GTK. Empty outside an AppImage.
 pub fn appimage_env_fixes(env: &[(String, String)]) -> Vec<(String, Option<String>)> {
     let Some(appdir) = env.iter().find(|(k, _)| k == "APPDIR").map(|(_, v)| v.trim_end_matches('/').to_string()).filter(|d| !d.is_empty()) else { return vec![] };
-    let inside = |v: &str| v == appdir || v.starts_with(&format!("{appdir}/"));
+    // this AppImage's folder, or any AppImage's: after Restart to update, the Index before this
+    // one left its folders in the environment too
+    let inside = |v: &str| v == appdir || v.starts_with(&format!("{appdir}/")) || v.split('/').any(|c| c.starts_with(".mount_"));
     let mut out = Vec::new();
     for (k, v) in env {
         // the AppImage runtime's own, and the theme its GTK hook forces
@@ -251,12 +290,18 @@ mod tests {
             v("GTK_PATH", "/tmp/.mount_IndexX//usr/lib/gtk-3.0"), v("GIO_MODULE_DIR", "/tmp/.mount_IndexX//usr/lib/gio/modules"),
             v("GTK_THEME", "Adwaita:dark"), v("XDG_DATA_DIRS", "/tmp/.mount_IndexX/usr/share:/usr/share:/usr/local/share:/usr/share"),
             v("HOME", "/home/u"), v("PATH", "/usr/bin:/bin"),
+            // left over from the Index that restarted into this one (Restart to update)
+            v("LD_LIBRARY_PATH", "/tmp/.mount_IndexOld/usr/lib/:/tmp/.mount_IndexX/usr/lib/"),
+            v("PYTHONPATH", "/tmp/.mount_IndexOld/usr/share/pyshared/"),
+            v("QT_PLUGIN_PATH", "/tmp/.mount_IndexOld/usr/lib/qt5/plugins/:/usr/lib/qt6/plugins"),
         ];
         let mut fixes = appimage_env_fixes(&env);
         fixes.sort();
         assert_eq!(fixes, vec![
             ("APPDIR".to_string(), None), ("APPIMAGE".into(), None), ("ARGV0".into(), None),
-            ("GIO_MODULE_DIR".into(), None), ("GTK_PATH".into(), None), ("GTK_THEME".into(), None), ("OWD".into(), None),
+            ("GIO_MODULE_DIR".into(), None), ("GTK_PATH".into(), None), ("GTK_THEME".into(), None),
+            ("LD_LIBRARY_PATH".into(), None), ("OWD".into(), None), ("PYTHONPATH".into(), None),
+            ("QT_PLUGIN_PATH".into(), Some("/usr/lib/qt6/plugins".into())),
             ("XDG_DATA_DIRS".into(), Some("/usr/share:/usr/local/share".into())),
         ]);
         // not inside an AppImage: nothing changes
@@ -264,7 +309,19 @@ mod tests {
     }
 
     #[test]
+    fn leading_settings_in_the_arguments_become_the_environment() {
+        let w = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let (env, args) = take_env(w(&["SDL_X=1", "A_b2=two words", "-f", "-g", "K=V.nsp"]));
+        assert_eq!(env, vec![("SDL_X".to_string(), "1".to_string()), ("A_b2".into(), "two words".into())]);
+        assert_eq!(args, w(&["-f", "-g", "K=V.nsp"]), "only leading ones; the rest stay arguments");
+        let (env, args) = take_env(w(&["C:\\a=b", "=x", "1A=x", "-x"]));
+        assert!(env.is_empty());
+        assert_eq!(args.len(), 4);
+    }
+
+    #[test]
     fn names_the_emulator() {
+        assert_eq!(emulator_name(&Emulator { program: "flatpak".into(), args: "run --env=SDL_X=1 dev.eden_emu.eden -g {file}".into(), ..eden() }), "Eden");
         assert_eq!(emulator_name(&Emulator { program: "/a/Eden-Linux-v0.2.1-amd64.AppImage".into(), ..eden() }), "Eden");
         assert_eq!(emulator_name(&eden()), "Eden");
         assert_eq!(emulator_name(&Emulator { program: "flatpak".into(), args: "run dev.eden_emu.eden -g {file}".into(), ..eden() }), "Eden");
@@ -300,6 +357,26 @@ mod tests {
         let f = find_eden(home.path(), Some(&path_var)).unwrap();
         assert_eq!(f.program, apps.join("Eden.AppImage").to_str().unwrap());
         assert_eq!(f.exts, vec!["nsp", "xci", "nsz", "xcz"]);
+    }
+
+    #[test]
+    fn eden_keeps_the_settings_its_desktop_launcher_starts_it_with() {
+        let home = tempfile::tempdir().unwrap();
+        let apps = home.path().join("Applications");
+        std::fs::create_dir_all(&apps).unwrap();
+        std::fs::write(apps.join("Eden.AppImage"), "x").unwrap();
+        let menu = home.path().join(".local/share/applications");
+        std::fs::create_dir_all(&menu).unwrap();
+        std::fs::write(menu.join("other.desktop"), "[Desktop Entry]\nExec=env FOO=1 /usr/bin/gimp %f\n").unwrap();
+        std::fs::write(menu.join("dev.eden_emu.eden.desktop"),
+            "[Desktop Entry]\nName=Eden\nTryExec=x\nExec=env SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD=1 /home/u/Applications/Eden/Eden.AppImage %f\n").unwrap();
+        let f = find_eden(home.path(), None).unwrap();
+        assert_eq!(f.args, "SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD=1 -f -g {file}");
+        // the Flatpak gets them inside its sandbox
+        std::fs::remove_file(apps.join("Eden.AppImage")).unwrap();
+        std::fs::create_dir_all(home.path().join(".local/share/flatpak/app/dev.eden_emu.eden")).unwrap();
+        let f = find_eden(home.path(), None).unwrap();
+        assert_eq!(f.args, "run --env=SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD=1 dev.eden_emu.eden -f -g {file}");
     }
 
     #[test]

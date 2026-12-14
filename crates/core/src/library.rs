@@ -594,6 +594,7 @@ impl Library {
         }
         if !Path::new(&file).exists() { anyhow::bail!("Can't reach {file} — is the share mounted?"); }
         let args = crate::launch::build_args(&emu, &file).map_err(|e| anyhow::anyhow!(e))?;
+        let (settings, args) = crate::launch::take_env(args);
         // Held while starting, so two quick clicks can't start the game twice.
         let mut playing = self.playing.lock().unwrap();
         if playing.contains_key(&game_id) { anyhow::bail!("{title} is already running"); }
@@ -601,6 +602,9 @@ impl Library {
         // started from Index's AppImage: the emulator gets the desktop's environment, not Index's
         let env: Vec<(String, String)> = std::env::vars().collect();
         for (k, v) in crate::launch::appimage_env_fixes(&env) { match v { Some(v) => { cmd.env(k, v); } None => { cmd.env_remove(k); } } }
+        cmd.envs(settings);
+        // as a desktop launcher would, not inside Index's AppImage folder
+        if let Some(home) = directories::BaseDirs::new() { cmd.current_dir(home.home_dir()); }
         let mut child = cmd.args(&args)
             .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
             .spawn().map_err(|e| anyhow::anyhow!("Couldn't start {name}: {e}"))?;

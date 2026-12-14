@@ -312,7 +312,7 @@
               <label class="fld"><span>Program</span>
                 <span class="row"><input type="text" value={e.program} placeholder="Choose the emulator's program" oninput={(ev) => editEmu(id, { program: (ev.currentTarget as HTMLInputElement).value })} /><button class="btn small" onclick={() => browseEmu(id)}>Browse…</button></span>
               </label>
-              <label class="fld"><span>Arguments <i>{"{file}"} is where the game goes</i></span>
+              <label class="fld"><span>Arguments <i>{"{file}"} is where the game goes; NAME=value at the start sets an environment variable</i></span>
                 <input type="text" value={e.args} spellcheck="false" oninput={(ev) => editEmu(id, { args: (ev.currentTarget as HTMLInputElement).value })} />
               </label>
               <label class="fld"><span>Opens</span>

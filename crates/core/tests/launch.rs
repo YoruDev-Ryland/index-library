@@ -40,7 +40,7 @@ fn game(l: &Library, system: &str) -> i64 {
 fn fake_emulator(dir: &Path, out: &Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let p = dir.join("fake-emu.sh");
-    std::fs::write(&p, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nsleep 0.4\n", out.display())).unwrap();
+    std::fs::write(&p, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{o}'\npwd > '{o}.cwd'\nprintf '%s' \"$FAKE_SETTING\" > '{o}.env'\nsleep 0.4\n", o = out.display())).unwrap();
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     p
 }
@@ -101,6 +101,25 @@ fn play_runs_the_emulator_with_the_file_as_one_argument() {
     assert_eq!((end.game_id, end.added_hours, end.code), (sw, None, Some(0)));
     assert!(x.l.playing().is_empty());
     assert_eq!(x.l.game_detail(sw).unwrap().play, None, "under a minute: nothing recorded");
+}
+
+#[cfg(unix)]
+#[test]
+fn play_passes_settings_from_the_arguments_and_starts_in_the_home_folder() {
+    let x = lib();
+    let sw = game(&x.l, "switch");
+    let (out, _d) = with_fake(&x);
+    let mut emu = x.l.settings().emulators["switch"].clone();
+    emu.args = "FAKE_SETTING=on -f -g {file}".into();
+    set_emulator(&x.l, "switch", emu);
+    let rx = start(&x.l, sw).unwrap();
+    rx.recv_timeout(Duration::from_secs(10)).expect("the session ends");
+    let args: Vec<String> = std::fs::read_to_string(&out).unwrap().lines().map(String::from).collect();
+    assert_eq!(args, vec!["-f".to_string(), "-g".into(), x.root.path().join(BASE).to_string_lossy().into()]);
+    assert_eq!(std::fs::read_to_string(out.with_extension("txt.env")).unwrap(), "on");
+    let home = directories::BaseDirs::new().unwrap().home_dir().canonicalize().unwrap();
+    let cwd = std::path::PathBuf::from(std::fs::read_to_string(out.with_extension("txt.cwd")).unwrap().trim()).canonicalize().unwrap();
+    assert_eq!(cwd, home, "not wherever Index happens to be running from");
 }
 
 #[cfg(unix)]
