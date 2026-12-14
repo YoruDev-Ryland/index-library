@@ -566,14 +566,37 @@ impl Library {
         let db = self.db()?;
         let system: String = db.conn().query_row("SELECT system_id FROM games WHERE id=?1", [game_id], |r| r.get(0))?;
         let Some(emu) = self.settings().emulators.get(&system).filter(|e| !e.program.trim().is_empty()).cloned() else { return Ok(PlayCheck::Setup) };
-        let mut q = db.conn().prepare("SELECT path, name, ext, json_extract(probe_json,'$.id') FROM files WHERE game_id=?1 AND is_dir=0")?;
-        let files: Vec<crate::launch::Candidate> = q.query_map([game_id], |r| Ok(crate::launch::Candidate {
-            path: r.get(0)?, name: r.get(1)?, ext: r.get(2)?, probe_id: r.get::<_, Option<String>>(3).ok().flatten(),
-        }))?.collect::<Result<_, _>>()?;
+        let files = self.play_files(game_id)?;
         Ok(match crate::launch::choose_file(&system, &emu, &files) {
             Ok(file) => PlayCheck::Ready { file, emulator: crate::launch::emulator_name(&emu) },
             Err(reason) => PlayCheck::None { reason },
         })
+    }
+
+    /// The game's files, as Play chooses among them.
+    fn play_files(&self, game_id: i64) -> anyhow::Result<Vec<crate::launch::Candidate>> {
+        let db = self.db()?;
+        let mut q = db.conn().prepare("SELECT path, name, ext, json_extract(probe_json,'$.id') FROM files WHERE game_id=?1 AND is_dir=0")?;
+        let files = q.query_map([game_id], |r| Ok(crate::launch::Candidate {
+            path: r.get(0)?, name: r.get(1)?, ext: r.get(2)?, probe_id: r.get::<_, Option<String>>(3).ok().flatten(),
+        }))?.collect::<Result<_, _>>()?;
+        Ok(files)
+    }
+
+    /// So Eden starts the game with its update and DLC: their folders go on Eden's External
+    /// content list. Best effort; the game still starts if Eden's settings can't be changed.
+    fn list_eden_content(&self, game_id: i64, emu: &crate::config::Emulator) {
+        let Ok(files) = self.play_files(game_id) else { return };
+        let dirs = crate::launch::eden_content_dirs(&files);
+        if dirs.is_empty() { return; }
+        let Some(cfg) = crate::launch::eden_config_file(emu) else { return };
+        let Ok(ini) = std::fs::read_to_string(&cfg) else { return };
+        let Some(new) = crate::launch::add_external_content_dirs(&ini, &dirs) else { return };
+        let tmp = cfg.with_extension("ini.index-tmp");
+        if std::fs::write(&tmp, new).and_then(|_| std::fs::rename(&tmp, &cfg)).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            eprintln!("index: couldn't add {dirs:?} to Eden's external content list in {}", cfg.display());
+        }
     }
 
     /// Start the game in its console's emulator. Returns once it has started; `on_end` runs
@@ -595,6 +618,7 @@ impl Library {
         if !Path::new(&file).exists() { anyhow::bail!("Can't reach {file} — is the share mounted?"); }
         let args = crate::launch::build_args(&emu, &file).map_err(|e| anyhow::anyhow!(e))?;
         let (settings, args) = crate::launch::take_env(args);
+        if system == "switch" && name == "Eden" { self.list_eden_content(game_id, &emu); }
         // Held while starting, so two quick clicks can't start the game twice.
         let mut playing = self.playing.lock().unwrap();
         if playing.contains_key(&game_id) { anyhow::bail!("{title} is already running"); }

@@ -165,6 +165,85 @@ pub fn find_eden(home: &Path, path_var: Option<&OsStr>) -> Option<Emulator> {
     None
 }
 
+/// The folders holding a Switch game's update and DLC files, for Eden's "External content"
+/// list. Eden loads those at startup only from the .nsp and .xci files right inside each listed
+/// folder; files in game folders it only finds while its game list scans, which a direct start
+/// (`-g`) doesn't wait for, so the game would run without them.
+pub fn eden_content_dirs(files: &[Candidate]) -> Vec<String> {
+    let mut dirs: Vec<String> = files.iter()
+        .filter(|f| matches!(f.ext.to_lowercase().as_str(), "nsp" | "xci"))
+        .filter(|f| crate::util::file_role("switch", &f.name, f.probe_id.as_deref()).0 != "game")
+        .filter_map(|f| Path::new(&f.path).parent().map(|d| d.to_string_lossy().into_owned()))
+        .collect();
+    dirs.sort();
+    dirs.dedup();
+    dirs
+}
+
+/// Eden's settings file for this emulator: a portable one in `user/config` beside the program,
+/// the Flatpak's, or the usual one. None when there's none yet (Eden hasn't run).
+pub fn eden_config_file(emu: &Emulator) -> Option<std::path::PathBuf> {
+    let program = Path::new(emu.program.trim());
+    let mut c = Vec::new();
+    if let Some(dir) = program.parent().filter(|d| !d.as_os_str().is_empty()) { c.push(dir.join("user/config/qt-config.ini")); }
+    if let Some(b) = directories::BaseDirs::new() {
+        if program.file_name().is_some_and(|n| n == "flatpak") { c.push(b.home_dir().join(".var/app/dev.eden_emu.eden/config/eden/qt-config.ini")); }
+        c.push(b.config_dir().join("eden/qt-config.ini"));
+        c.push(b.config_dir().join("eden/config/qt-config.ini"));
+    }
+    c.into_iter().find(|p| p.is_file())
+}
+
+const EXT_DIRS: &str = "Paths\\external_content_dirs\\";
+
+/// Eden's settings (`qt-config.ini`) with `dirs` added to its External content list, or None
+/// when they're all there already or the file isn't laid out as expected. Everything else in
+/// the file stays as it is.
+pub fn add_external_content_dirs(ini: &str, dirs: &[String]) -> Option<String> {
+    let mut lines: Vec<String> = ini.split_inclusive('\n').map(String::from).collect();
+    if lines.last().is_some_and(|l| !l.ends_with('\n')) { lines.last_mut().unwrap().push('\n'); }
+    let start = lines.iter().position(|l| l.trim() == "[UI]")? + 1;
+    let end = lines[start..].iter().position(|l| l.trim_start().starts_with('[')).map_or(lines.len(), |i| start + i);
+    let (mut size_at, mut size, mut have) = (None, 0usize, Vec::new());
+    for (i, l) in lines.iter().enumerate().take(end).skip(start) {
+        let Some((k, v)) = l.trim_end_matches(['\r', '\n']).split_once('=') else { continue };
+        let Some(rest) = k.trim().strip_prefix(EXT_DIRS) else { continue };
+        if rest == "size" { size_at = Some(i); size = size.max(v.trim().parse().unwrap_or(0)); }
+        else if let Some(n) = rest.strip_suffix("\\path").and_then(|n| n.parse::<usize>().ok()) { size = size.max(n); have.extend(eden_ini_path(&read_ini_string(v))); }
+    }
+    let mut add: Vec<String> = Vec::new();
+    for d in dirs.iter().filter_map(|d| eden_ini_path(d)) { if !have.contains(&d) && !add.contains(&d) { add.push(d); } }
+    if add.is_empty() { return None; }
+    let new: Vec<String> = add.iter().enumerate().map(|(i, d)| format!("{EXT_DIRS}{}\\path=\"{d}\"\n", size + i + 1)).collect();
+    let size_line = format!("{EXT_DIRS}size={}\n", size + add.len());
+    match size_at {
+        Some(i) => { lines[i] = size_line; lines.splice(i + 1..i + 1, new); }
+        None => {
+            // before the blank lines that end the section
+            let mut at = end;
+            while at > start && lines[at - 1].trim().is_empty() { at -= 1; }
+            lines.splice(at..at, std::iter::once(size_line).chain(new));
+        }
+    }
+    Some(lines.concat())
+}
+
+/// A path as Eden writes it to its settings (`Config::AdjustOutputString`): forward slashes, no
+/// doubled ones except a network path's leading two, in quotes. Eden's reader just drops every
+/// `"`, so a path containing one can't be stored: None.
+fn eden_ini_path(p: &str) -> Option<String> {
+    if p.contains('"') { return None; }
+    let p = p.replace('\\', "/");
+    let unc = p.starts_with("//");
+    let mut out = String::new();
+    for ch in p.chars() { if !(ch == '/' && out.ends_with('/')) { out.push(ch); } }
+    if unc { out.insert(0, '/'); }
+    Some(out)
+}
+
+/// A string value as Eden reads it: every `"` dropped.
+fn read_ini_string(v: &str) -> String { v.trim().replace('"', "") }
+
 /// The hours a counted session adds: its length to the nearest tenth, at least 0.1.
 pub fn session_hours(secs: u64) -> f64 { ((secs as f64 / 3600.0) * 10.0).round().max(1.0) / 10.0 }
 
@@ -317,6 +396,48 @@ mod tests {
         let (env, args) = take_env(w(&["C:\\a=b", "=x", "1A=x", "-x"]));
         assert!(env.is_empty());
         assert_eq!(args.len(), 4);
+    }
+
+    #[test]
+    fn eden_gets_the_folders_holding_a_games_update_and_dlc() {
+        let c = |path: &str, id: &str| Candidate { path: path.into(), name: path.rsplit('/').next().unwrap().into(), ext: path.rsplit('.').next().unwrap().into(), probe_id: Some(id.into()) };
+        let files = vec![
+            c("/lib/Game [0100ABCD00010000]/Game [0100ABCD00010000][v0].nsp", "0100ABCD00010000"),
+            c("/lib/Game [0100ABCD00010000]/Game [0100ABCD00010800][v65536].nsp", "0100ABCD00010800"),
+            c("/lib/Game [0100ABCD00010000]/Game [0100ABCD00011001][v0].nsp", "0100ABCD00011001"),
+            c("/lib/Updates/Game [0100ABCD00010800][v131072].XCI", "0100ABCD00010800"),
+            c("/lib/Other/Game [0100ABCD00011002][v0].nsz", "0100ABCD00011002"),
+        ];
+        // Eden reads .nsp and .xci there, and only the files right inside each folder
+        assert_eq!(eden_content_dirs(&files), vec!["/lib/Game [0100ABCD00010000]", "/lib/Updates"]);
+        assert!(eden_content_dirs(&files[..1]).is_empty(), "a base game alone needs nothing");
+    }
+
+    #[test]
+    fn adds_folders_to_edens_external_content_list_once() {
+        let ini = "[Controls]\nx=1\n\n[UI]\nPaths\\gamedirs\\size=1\nPaths\\external_content_dirs\\size=0\nPaths\\gamedirs\\1\\path=SDMC\n\n[Debugging]\ny=2\n";
+        let a = "/mnt/s/Trails in the Sky [01002C9022770000]";
+        let out = add_external_content_dirs(ini, &[a.to_string()]).unwrap();
+        assert!(out.contains("Paths\\external_content_dirs\\size=1\n"));
+        assert!(out.contains(&format!("Paths\\external_content_dirs\\1\\path=\"{a}\"\n")));
+        assert!(out.starts_with("[Controls]\nx=1\n") && out.ends_with("[Debugging]\ny=2\n"), "the rest is left alone");
+        let (ui, rest) = out.split_once("[Debugging]").unwrap();
+        assert!(ui.contains("external_content_dirs\\1\\path") && !rest.contains("external"), "inside [UI]");
+        // already there (as Eden itself writes it, unquoted): no change
+        assert_eq!(add_external_content_dirs(&out, &[a.to_string()]), None);
+        let eden_wrote = "[UI]\nPaths\\external_content_dirs\\1\\path=/x/A\nPaths\\external_content_dirs\\size=1\n";
+        assert_eq!(add_external_content_dirs(eden_wrote, &["/x/A".to_string()]), None);
+        // a second goes after the first, written as Eden writes paths; one with a " can't be stored
+        let b = r"C:\Games\Pokémon Let's Go, Pikachu";
+        let out = add_external_content_dirs(eden_wrote, &[b.to_string(), "/x/A".into(), r#"/x/"Q""#.into()]).unwrap();
+        assert!(out.contains("Paths\\external_content_dirs\\size=2\n"), "{out}");
+        assert!(out.contains(r#"Paths\external_content_dirs\2\path="C:/Games/Pokémon Let's Go, Pikachu""#), "{out}");
+        assert_eq!(add_external_content_dirs(&out, &[b.to_string()]), None, "the same folder, however it's spelled");
+        assert_eq!(eden_ini_path(r"\\nas\share\\Games"), Some("//nas/share/Games".into()));
+        assert_eq!(read_ini_string(r#""/a b/c""#), "/a b/c");
+        // no [UI] section: not a file we understand, left alone
+        assert_eq!(add_external_content_dirs("[Controls]\nx=1\n", &[a.to_string()]), None);
+        assert_eq!(add_external_content_dirs(ini, &[]), None);
     }
 
     #[test]

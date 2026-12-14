@@ -124,6 +124,29 @@ fn play_passes_settings_from_the_arguments_and_starts_in_the_home_folder() {
 
 #[cfg(unix)]
 #[test]
+fn playing_in_eden_lists_the_games_folder_as_external_content() {
+    let x = lib();
+    let sw = game(&x.l, "switch");
+    // a portable Eden: its settings sit in user/config next to the program
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("args.txt");
+    let fake = fake_emulator(dir.path(), &out);
+    let prog = dir.path().join("eden.sh");
+    std::fs::rename(&fake, &prog).unwrap();
+    let cfg = dir.path().join("user/config/qt-config.ini");
+    std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+    std::fs::write(&cfg, "[UI]\nPaths\\external_content_dirs\\size=0\n").unwrap();
+    set_emulator(&x.l, "switch", Emulator { program: prog.to_string_lossy().into(), args: "-g {file}".into(), exts: vec!["nsp".into()] });
+    let rx = start(&x.l, sw).unwrap();
+    rx.recv_timeout(Duration::from_secs(10)).expect("the session ends");
+    let folder = x.root.path().join(BASE).parent().unwrap().to_string_lossy().into_owned();
+    let ini = std::fs::read_to_string(&cfg).unwrap();
+    assert!(ini.contains("Paths\\external_content_dirs\\size=1\n"), "{ini}");
+    assert!(ini.contains(&format!("Paths\\external_content_dirs\\1\\path=\"{folder}\"")), "{ini}");
+}
+
+#[cfg(unix)]
+#[test]
 fn the_same_game_cannot_run_twice() {
     let x = lib();
     let sw = game(&x.l, "switch");
