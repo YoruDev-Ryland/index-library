@@ -5,7 +5,7 @@
   import { app } from "../lib/state.svelte";
   import { bytes, makerOf } from "../lib/format";
   import { collapse, placeOf } from "../lib/files";
-  import type { ActionInfo, FileDetail, GameDetail, PlayCheck, PlayInfo, PlayStatus } from "../lib/types";
+  import type { ActionInfo, FileDetail, GameDetail, GameTimes, PlayCheck, PlayInfo, PlayStatus } from "../lib/types";
   import { PLAY, emptyPlay } from "../lib/play";
   import StatusChips from "./StatusChips.svelte";
   import RenameModal from "./RenameModal.svelte";
@@ -19,6 +19,9 @@
   let d = $state<GameDetail | null>(null);
   /** whether Play can start it here, and with what */
   let check = $state<PlayCheck | null>(null);
+  /** how long it usually takes (IGDB), loaded after the rest: it may need the network */
+  let times = $state<GameTimes | null>(null);
+  const hrs = (h: number) => `${h % 1 ? h.toFixed(1) : h} h`;
   const isPlaying = $derived(app.playing.some((p) => p.game_id === id));
   function setUpEmulator() { app.settingsAt = "emulators"; app.view = "settings"; }
   let extraArt = $state<Record<string, string>>({});
@@ -56,6 +59,11 @@
       if (!x.art._extra) api.fetchGameArt(id).then((a) => (extraArt = a)).catch(() => {});
     }).catch(() => (d = null));
     api.playCheck(id).then((c) => (check = c)).catch(() => (check = null));
+  });
+  $effect(() => {
+    const gid = id;
+    times = null;
+    api.gameTimes(gid).then((t) => { if (gid === id) times = t; }).catch(() => {});
   });
 
   const roots = $derived(app.settings?.library_roots ?? []);
@@ -303,6 +311,19 @@
             <label><span>Hours</span><input type="number" min="0" step="0.5" value={play.hours ?? ""} onchange={(e) => { const v = (e.currentTarget as HTMLInputElement).value; savePlay({ hours: v ? Number(v) : null }); }} /></label>
           </div>
 
+          <span class="lbl low">Usually</span>
+          <div class="ttb">
+            {#if times?.igdb}
+              {@const t = times.igdb}
+              <dl title="Average times from {t.count} IGDB {t.count === 1 ? 'player' : 'players'}">
+                {#if t.main != null}<div><dt>Story</dt><dd>{hrs(t.main)}</dd></div>{/if}
+                {#if t.extras != null}<div><dt>+ Extras</dt><dd>{hrs(t.extras)}</dd></div>{/if}
+                {#if t.complete != null}<div><dt>100%</dt><dd>{hrs(t.complete)}</dd></div>{/if}
+              </dl>
+            {:else if times}<span class="ttb-none">IGDB has no times for it</span>{/if}
+            <button class="link" onclick={() => d && api.openHltb(d.row.id).catch((e) => app.fail(e))} title="Search HowLongToBeat for it in your browser">HowLongToBeat ↗</button>
+          </div>
+
           <label class="lbl" for="rv">Notes</label>
           <textarea id="rv" class="review" rows="3" placeholder="What you thought, where you left off…" bind:value={review} onblur={() => { if ((review.trim() || null) !== (play.notes ?? null)) savePlay({ notes: review.trim() || null }); }}></textarea>
 
@@ -507,6 +528,14 @@
   .dates { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 72px; gap: 8px; }
   .dates label { display: flex; flex-direction: column; gap: 3px; min-width: 0; font-size: 12px; color: var(--ink-faint); }
   .dates input { width: 100%; min-width: 0; }
+  .ttb { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 14px; min-height: 22px; }
+  .ttb dl { display: flex; gap: 14px; margin: 0; }
+  .ttb dl div { display: flex; align-items: baseline; gap: 5px; }
+  .ttb dt { font-size: 12px; color: var(--ink-faint); }
+  .ttb dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .ttb-none { font-size: 12px; color: var(--ink-faint); }
+  .ttb .link { border: 0; background: none; padding: 0; font: inherit; font-size: 12px; color: var(--ink-faint); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+  .ttb .link:hover { color: var(--ink); }
   .review { width: 100%; resize: vertical; }
   .incoll { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 30px; }
   .cchip { border: 1px solid var(--seam); background: var(--panel-2); border-radius: var(--radius-s); padding: 3px 9px; font: inherit; font-size: 13px; font-weight: 600; color: var(--ink); cursor: pointer; }

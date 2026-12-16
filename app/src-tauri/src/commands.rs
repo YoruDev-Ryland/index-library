@@ -73,6 +73,9 @@ fn collection_file(path: &std::path::Path, read: bool) -> R<()> {
 }
 #[tauri::command] async fn add_to_collection(lib: Lib<'_>, id: String, game_ids: Vec<i64>) -> R<usize> { blocking(&lib, move |l| l.add_to_collection(&id, &game_ids)).await }
 #[tauri::command] async fn reveal(lib: Lib<'_>, path: PathBuf) -> R<()> { blocking(&lib, move |l| l.reveal(&path)).await }
+#[tauri::command] async fn game_times(lib: Lib<'_>, game_id: i64) -> R<GameTimes> { blocking(&lib, move |l| l.game_times(game_id)).await }
+/// Opens HowLongToBeat's search for a game; the address is made here, never taken from the page.
+#[tauri::command] async fn open_hltb(lib: Lib<'_>, game_id: i64) -> R<()> { blocking(&lib, move |l| { lo_core::util::open_url(&l.hltb_url(game_id)?) }).await }
 #[tauri::command] async fn fetch_game_art(lib: Lib<'_>, game_id: i64, force: bool) -> R<std::collections::BTreeMap<String, String>> { blocking(&lib, move |l| l.fetch_game_art(game_id, force)).await }
 #[tauri::command] async fn game_detail(lib: Lib<'_>, id: i64) -> R<GameDetail> { blocking(&lib, move |l| l.game_detail(id)).await }
 #[tauri::command] fn scan(lib: Lib<'_>, full: bool) -> JobId { lib.scan(full) }
@@ -162,7 +165,7 @@ fn collection_file(path: &std::path::Path, read: bool) -> R<()> {
 pub fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         crate::updater::update_check, crate::updater::update_download, crate::updater::update_install, crate::updater::open_release_page,
-        startup, get_settings, settings_path, save_settings, completion, completion_summary, shelf_add, shelf_update, shelf_remove, shelf_locations, shelf_releases, shelf_csv_columns, shelf_csv_preview, shelf_csv_import, read_csv_file, sync_status, sync_connect, sync_restore, sync_now, sync_disconnect, systems, all_systems, games, game_ids_for, game_detail, reveal, fetch_game_art, set_play, play_check, play_game, playing, find_eden, play_summary, collections, collection, create_collection, update_collection, set_collection_items, add_to_collection, collection_preview, collection_import, collection_export, write_text_file, read_text_file, scan, last_scan,
+        startup, get_settings, settings_path, save_settings, completion, completion_summary, shelf_add, shelf_update, shelf_remove, shelf_locations, shelf_releases, shelf_csv_columns, shelf_csv_preview, shelf_csv_import, read_csv_file, sync_status, sync_connect, sync_restore, sync_now, sync_disconnect, systems, all_systems, games, game_ids_for, game_detail, reveal, fetch_game_art, game_times, open_hltb, set_play, play_check, play_game, playing, find_eden, play_summary, collections, collection, create_collection, update_collection, set_collection_items, add_to_collection, collection_preview, collection_import, collection_export, write_text_file, read_text_file, scan, last_scan,
         jobs_list, job_cancel, jobs_clear, plan_renames, apply_renames, undo, history, hash, set_hash_level, pause_hashing, hash_state,
         import_dat, verify, missing, dupes, junk, compare_contents, layout, fix_layout, archive_paths, archive_files, move_to_tools, move_file, archive_list, archive_purge, archive_purge_expired, archive_purge_all,
         archive_restore, archive_extend, actions, actions_for_games, requirements, run_action, match_metadata, choose_again, skip, unskip, skipped, review_list,

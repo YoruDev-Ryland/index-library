@@ -216,3 +216,12 @@ fn a_session_that_cannot_be_saved_says_so() {
     assert!(end.error.as_deref().is_some_and(|e| !e.is_empty()), "{:?}", end.error);
     assert!(x.l.playing().is_empty());
 }
+
+#[test]
+fn game_times_link_to_howlongtobeat_even_without_igdb() {
+    let x = lib();
+    let sw = game(&x.l, "switch");
+    let t = x.l.game_times(sw).unwrap();
+    assert_eq!(t.igdb, None, "no IGDB keys: nothing looked up");
+    assert!(t.hltb_url.starts_with("https://howlongtobeat.com/?q=Pok%C3%A9mon"), "{}", t.hltb_url);
+}

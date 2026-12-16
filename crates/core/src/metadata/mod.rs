@@ -59,6 +59,18 @@ impl MetaCandidate {
     }
 }
 
+/// HowLongToBeat's search for a title, to open in the browser (Index reads nothing from the site).
+pub fn hltb_search_url(title: &str) -> String {
+    let mut q = String::new();
+    for b in title.trim().bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'!' | b'\'' | b'(' | b')' | b'*' => q.push(b as char),
+            _ => q.push_str(&format!("%{b:02X}")),
+        }
+    }
+    format!("https://howlongtobeat.com/?q={q}")
+}
+
 #[derive(Clone)]
 pub struct GameQuery<'a> {
     pub system: &'a SystemDef,

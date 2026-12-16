@@ -56,6 +56,8 @@ export interface Settings { library_roots: string[]; folder_overrides: Record<st
 /** how to start one console's games on this PC; `{file}` in args is where the game goes, empty exts: any type */
 export interface Emulator { program: string; args: string; exts: string[] }
 export type PlayCheck = { state: "ready"; file: string; emulator: string } | { state: "setup" } | { state: "none"; reason: string };
+export interface TimeToBeat { main: number | null; extras: number | null; complete: number | null; count: number }
+export interface GameTimes { igdb: TimeToBeat | null; hltb_url: string }
 export interface Session { game_id: number; title: string; emulator: string; started_ms: number }
 export interface SessionEnd { game_id: number; title: string; seconds: number; added_hours: number | null; code: number | null; error: string | null }
 

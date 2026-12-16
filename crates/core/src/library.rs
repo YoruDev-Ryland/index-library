@@ -112,6 +112,11 @@ pub struct GameDetail {
     pub copies: Vec<crate::shelf::Copy>,
 }
 
+/// How long a game usually takes: IGDB's players' times when IGDB is set up and knows the game,
+/// and HowLongToBeat's search for it, to open in the browser.
+#[derive(Debug, Clone, Serialize)]
+pub struct GameTimes { pub igdb: Option<metadata::igdb::TimeToBeat>, pub hltb_url: String }
+
 /// Whether a game can be played here, and with what.
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "state", rename_all = "lowercase")]
@@ -571,6 +576,37 @@ impl Library {
             Ok(file) => PlayCheck::Ready { file, emulator: crate::launch::emulator_name(&emu) },
             Err(reason) => PlayCheck::None { reason },
         })
+    }
+
+    /// The game's name as its listing has it (else its title), its console, and its listing.
+    fn listed_name(&self, game_id: i64) -> anyhow::Result<(String, String, serde_json::Value)> {
+        let (title, sys, meta): (String, String, Option<String>) = self.db()?.conn().query_row("SELECT title, system_id, meta_json FROM games WHERE id=?1", [game_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let meta: serde_json::Value = meta.and_then(|m| serde_json::from_str(&m).ok()).unwrap_or_default();
+        Ok((meta["title"].as_str().unwrap_or(&title).to_string(), sys, meta))
+    }
+
+    /// HowLongToBeat's search for the game.
+    pub fn hltb_url(&self, game_id: i64) -> anyhow::Result<String> { Ok(metadata::hltb_search_url(&self.listed_name(game_id)?.0)) }
+
+    pub fn game_times(&self, game_id: i64) -> anyhow::Result<GameTimes> {
+        let (name, sys, meta) = self.listed_name(game_id)?;
+        let db = self.db()?;
+        let hltb_url = metadata::hltb_search_url(&name);
+        let s = self.settings();
+        if !metadata::igdb::configured(&s) { return Ok(GameTimes { igdb: None, hltb_url }); }
+        // the IGDB listing it's matched to, else the best IGDB has for its name on its console
+        let id = match meta["source"].as_str() {
+            Some("igdb") => meta["source_id"].as_str().and_then(|i| i.parse::<i64>().ok()),
+            _ => crate::systems::by_id(&sys).and_then(|system| {
+                let q = metadata::GameQuery { system, title: name.clone(), release: None, sha1: None, crc32: None, size: None, file_name: None, probe_id: None, title_id: None };
+                metadata::igdb::search(&db, &self.http, &s, &q).ok()?.into_iter()
+                    .filter(|c| c.score >= 0.9 && c.console.as_deref() != Some("other"))
+                    .max_by(|a, b| a.score.total_cmp(&b.score))
+                    .and_then(|c| c.source_id.parse().ok())
+            }),
+        };
+        let igdb = id.map(|id| metadata::igdb::time_to_beat(&db, &self.http, &s, id)).transpose()?.flatten();
+        Ok(GameTimes { igdb, hltb_url })
     }
 
     /// The game's files, as Play chooses among them.

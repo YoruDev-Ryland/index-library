@@ -95,3 +95,22 @@ pub fn search_any(db: &Db, http: &Http, s: &Settings, system: &crate::systems::S
     let v = http.post_json(db, "igdb", "https://api.igdb.com/v4/games", &body, &[("Client-ID", s.keys.igdb_client_id.trim().to_string()), ("Authorization", format!("Bearer {tok}"))])?;
     Ok(parse_games(&v, system, title))
 }
+
+/// How long a game usually takes, from IGDB's players: to the credits, with some extras, and to
+/// 100%, in hours (to the nearest half, at least a half), and how many players said.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct TimeToBeat { pub main: Option<f64>, pub extras: Option<f64>, pub complete: Option<f64>, pub count: i64 }
+
+pub fn parse_time_to_beat(v: &serde_json::Value) -> Option<TimeToBeat> {
+    let t = v.as_array()?.first()?;
+    let hours = |k: &str| t[k].as_i64().filter(|s| *s > 0).map(|s| ((s as f64 / 3600.0) * 2.0).round().max(1.0) / 2.0);
+    let out = TimeToBeat { main: hours("hastily"), extras: hours("normally"), complete: hours("completely"), count: t["count"].as_i64().unwrap_or(0) };
+    (out.main.is_some() || out.extras.is_some() || out.complete.is_some()).then_some(out)
+}
+
+/// IGDB's time to beat for one of its games (cached like the rest of its answers).
+pub fn time_to_beat(db: &Db, http: &Http, s: &Settings, igdb_id: i64) -> anyhow::Result<Option<TimeToBeat>> {
+    let body = format!("fields hastily,normally,completely,count; where game_id = {igdb_id};");
+    let v = http.post_json(db, "igdb", "https://api.igdb.com/v4/game_time_to_beats", &body, &headers(http, s)?)?;
+    Ok(parse_time_to_beat(&v))
+}

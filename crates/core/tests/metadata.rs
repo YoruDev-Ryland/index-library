@@ -255,3 +255,24 @@ fn a_console_s_catalog_finds_games_by_any_of_their_names() {
     assert!(top(&["Paranoia"]).is_empty());
     assert_eq!(top(&["Bomberman"])[0].0, "9");
 }
+
+#[test]
+fn igdb_time_to_beat_in_hours() {
+    // IGDB gives seconds; Index shows hours to the nearest half
+    let v = serde_json::json!([{ "id": 9, "game_id": 1942, "hastily": 86400, "normally": 135000, "completely": 219600, "count": 41 }]);
+    let t = igdb::parse_time_to_beat(&v).unwrap();
+    assert_eq!((t.main, t.extras, t.complete, t.count), (Some(24.0), Some(37.5), Some(61.0), 41));
+    // short games keep a half hour at least; missing ones stay missing
+    let v = serde_json::json!([{ "game_id": 1, "hastily": 600, "count": 2 }]);
+    let t = igdb::parse_time_to_beat(&v).unwrap();
+    assert_eq!((t.main, t.extras, t.complete), (Some(0.5), None, None));
+    // nothing known: None
+    assert_eq!(igdb::parse_time_to_beat(&serde_json::json!([])), None);
+    assert_eq!(igdb::parse_time_to_beat(&serde_json::json!([{ "game_id": 1, "count": 0 }])), None);
+}
+
+#[test]
+fn howlongtobeat_link_searches_the_title() {
+    assert_eq!(lo_core::metadata::hltb_search_url("Trails in the Sky 1st Chapter"), "https://howlongtobeat.com/?q=Trails%20in%20the%20Sky%201st%20Chapter");
+    assert_eq!(lo_core::metadata::hltb_search_url("Pokémon: Let's Go, Pikachu! & Eevee"), "https://howlongtobeat.com/?q=Pok%C3%A9mon%3A%20Let's%20Go%2C%20Pikachu!%20%26%20Eevee");
+}

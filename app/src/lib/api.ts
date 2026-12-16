@@ -58,6 +58,8 @@ export const api = {
   downloadDats: (systems: string[] = []) => call<number>("download_dats", { systems }),
   downloadSwitchTitledb: () => call<number>("download_switch_titledb"),
   setPlay: (gameId: number, play: T.PlayInfo) => call<T.PlayInfo>("set_play", { gameId, play }),
+  gameTimes: (gameId: number) => call<T.GameTimes>("game_times", { gameId }),
+  openHltb: (gameId: number) => call<void>("open_hltb", { gameId }),
   playCheck: (gameId: number) => call<T.PlayCheck>("play_check", { gameId }),
   /** starts the game; "play-ended" follows when its emulator closes */
   playGame: (gameId: number) => call<T.Session>("play_game", { gameId }),
